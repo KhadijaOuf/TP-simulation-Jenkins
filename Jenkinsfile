@@ -10,7 +10,7 @@ pipeline {
         stage('Clonage') {
             steps {
                 git branch: 'main',
-                    url: 'https://github.com/KhadijaOuf/TP-simulation-CICD' 
+                    url: 'https://github.com/KhadijaOuf/TP-simulation-Jenkins.git' 
             }
         }
 
