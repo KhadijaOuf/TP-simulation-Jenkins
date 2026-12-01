@@ -1,0 +1,140 @@
+// Bloc racine qui définit le Pipeline CD (Continuous Delivery / Livraison Continue)
+pipeline {
+    // Exécute le pipeline sur n'importe quel agent (machine) Jenkins disponible
+    agent any
+
+    // Définition des variables d'environnement globales accessibles dans toutes les étapes
+    environment {
+        // URL de l'artefact validé et publié précédemment dans Nexus Repository
+        NEXUS_URL   = 'http://localhost:8081/repository/python-release/Release.zip'
+        // Récupère les identifiants Nexus enregistrés dans Jenkins (crée NEXUS_CREDS_USR et NEXUS_CREDS_PSW)
+        NEXUS_CREDS = credentials('nexus-credentials')
+        // Regroupe tous les serveurs simulés dans un seul dossier propre (évite d'encombrer la racine C:\)
+        DEPLOY_ROOT = "${WORKSPACE}\\servers"
+    }
+
+    // Liste des étapes séquentielles du déploiement multi-environnements
+    stages {
+
+        // Étape 1 : Vider le dossier de travail Jenkins pour repartir sur un environnement vierge
+        stage('Nettoyage du Workspace') {
+            steps {
+                deleteDir()
+            }
+        }
+
+        // Étape 2 : Télécharger l'archive Release.zip depuis Nexus Repository
+        stage('Téléchargement de la Release') {
+            steps {
+                // -f échoue proprement en cas d'erreur HTTP (ex: 401/404), -u authentifie auprès de Nexus, -o enregistre le fichier
+                bat """
+                    curl -f -u ${NEXUS_CREDS_USR}:${NEXUS_CREDS_PSW} -o Release.zip ${NEXUS_URL}
+                """
+            }
+        }
+
+        // Étape 3 : Contrôler que l'archive Release.zip a bien été téléchargée
+        stage('Vérification du téléchargement') {
+            steps {
+                bat '''
+                    if not exist Release.zip (
+                        echo ERREUR : Release.zip introuvable
+                        exit /b 1
+                    )
+                    dir Release.zip
+                '''
+            }
+        }
+
+        // Étape 4 : Extraire le contenu de Release.zip dans un dossier Release
+        stage('Décompression de la Release') {
+            steps {
+                // Utilise PowerShell pour décompresser l'archive en écrasant d'éventuels anciens fichiers (-Force)
+                bat '''
+                    powershell -Command "Expand-Archive -Path Release.zip -DestinationPath Release -Force"
+                '''
+            }
+        }
+
+        // Étape 5 : Vérifier que le dossier extrait existe et lister les fichiers décompressés
+        stage('Vérification de la Release') {
+            steps {
+                bat '''
+                    if not exist Release (
+                        echo ERREUR : dossier Release introuvable
+                        exit /b 1
+                    )
+                    dir Release
+                '''
+            }
+        }
+
+        // Étape 6 : Déployer l'application sur l'environnement de développement (DEV)
+        stage('Déploiement DEV') {
+            steps {
+                // Crée le dossier DEV s'il n'existe pas, puis copie toute l'arborescence (/E /I) sans confirmation (/Y)
+                bat """
+                    if not exist "${DEPLOY_ROOT}\\DEV" mkdir "${DEPLOY_ROOT}\\DEV"
+                    xcopy Release "${DEPLOY_ROOT}\\DEV" /E /I /Y
+                """
+            }
+        }
+
+        // Étape 7 : Vérifier le contenu déployé en DEV et tester l'exécution du module Python
+        stage('Vérification DEV') {
+            steps {
+                bat """
+                    echo == CONTENU DEV ==
+                    dir "${DEPLOY_ROOT}\\DEV"
+                    if exist "${DEPLOY_ROOT}\\DEV\\calculator.py" (
+                        python "${DEPLOY_ROOT}\\DEV\\calculator.py"
+                    )
+                """
+            }
+        }
+
+        // Étape 8 : Promouvoir la même version validée vers l'environnement de test (TEST)
+        stage('Déploiement TEST') {
+            steps {
+                bat """
+                    if not exist "${DEPLOY_ROOT}\\TEST" mkdir "${DEPLOY_ROOT}\\TEST"
+                    xcopy Release "${DEPLOY_ROOT}\\TEST" /E /I /Y
+                """
+            }
+        }
+
+        // Étape 9 : Exécuter les tests fonctionnels automatisés sur l'environnement TEST
+        stage('Tests fonctionnels') {
+            steps {
+                bat """
+                    if exist "${DEPLOY_ROOT}\\TEST\\test_calculator.py" (
+                        python -m pytest "${DEPLOY_ROOT}\\TEST\\test_calculator.py"
+                    ) else (
+                        echo Aucun test fonctionnel trouve.
+                    )
+                """
+            }
+        }
+    }
+
+    // Actions exécutées automatiquement après la fin des étapes de déploiement
+    post {
+        // S'exécute uniquement si toutes les étapes du déploiement ont réussi
+        success {
+            echo '===================================='
+            echo 'Déploiement terminé avec succès.'
+            echo '===================================='
+        }
+        // S'exécute uniquement si une étape a échoué
+        failure {
+            echo '===================================='
+            echo 'Le pipeline a échoué.'
+            echo 'Vérifier les logs Jenkins.'
+            echo '===================================='
+        }
+        // S'exécute dans tous les cas : sauvegarde l'artefact Release.zip dans l'historique du build Jenkins
+        always {
+            archiveArtifacts artifacts: 'Release.zip', fingerprint: true
+        }
+    }
+}
