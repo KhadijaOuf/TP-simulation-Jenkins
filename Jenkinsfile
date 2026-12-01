@@ -1,55 +1,88 @@
-// Bloc racine qui définit un Pipeline Jenkins déclaratif
+// Bloc racine qui définit le Pipeline Jenkins déclaratif
 pipeline {
-    // Exécute le pipeline sur n'importe quel agent (machine) disponible
+    // Exécute le pipeline sur n'importe quel agent disponible
     agent any
 
-    // Liste des étapes séquentielles du workflow CI (Intégration Continue)
+    // Injecte les identifiants Nexus enregistrés dans Jenkins (ID : nexus-credentials)
+    // Crée automatiquement les variables d'environnement NEXUS_CREDS_USR et NEXUS_CREDS_PSW
+    environment {
+        NEXUS_CREDS = credentials('nexus-credentials')
+    }
+
+    // Liste des étapes séquentielles du workflow CI
     stages {
 
-        // Étape 1 : Récupérer le code source depuis le dépôt GitHub
+        // Étape 1 : Récupérer le code source depuis GitHub
         stage('Clonage') {
             steps {
                 git branch: 'main',
-                    url: 'https://github.com/KhadijaOuf/TP-simulation-Jenkins.git' 
+                    url: 'https://github.com/KhadijaOuf/TP-simulation-Jenkins.git'
             }
         }
 
-        // Étape 2 : Vérifier que Python et pip sont bien installés et accessibles sur le système
+        // Étape 2 : Vérifier l'installation de Python et pip
         stage('Vérification Python') {
             steps {
-                // 'bat' permet d'exécuter une commande dans l'invite de commandes Windows (cmd)
                 bat 'python --version'
                 bat 'python -m pip --version'
             }
         }
 
-        // Étape 3 : Installer les dépendances listées dans requirements.txt
+        // Étape 3 : Installer pytest et pylint depuis requirements.txt
         stage('Installation des dépendances') {
             steps {
                 bat 'python -m pip install -r requirements.txt'
             }
         }
 
-        // Étape 4 : Lancer les tests unitaires avec pytest
+        // Étape 4 : Analyse statique de la qualité du code avec Pylint
+        stage('Analyse qualité code - Pylint') {
+            steps {
+                // Pylint vérifie les conventions PEP8 et détecte les erreurs dans calculator.py
+                bat 'python -m pylint calculator.py'
+            }
+        }
+
+        // Étape 5 : Exécuter les tests unitaires avec pytest
         stage('Tests unitaires') {
             steps {
-                // Si un seul test échoue, pytest renvoie une erreur et arrête le build
                 bat 'python -m pytest'
+            }
+        }
+
+        // Étape 6 : Empaqueter l'application validée dans une archive Release.zip
+        stage("Création de l'artefact") {
+            steps {
+                bat '''
+                    if exist Release rmdir /S /Q Release
+                    mkdir Release
+                    copy calculator.py Release
+                    copy test_calculator.py Release
+                    copy requirements.txt Release
+                    powershell Compress-Archive -Path Release\\* -DestinationPath Release.zip -Force
+                '''
+            }
+        }
+
+        // Étape 7 : Publier l'archive Release.zip dans Nexus Repository de façon sécurisée
+        stage("Publication de l'artefact") {
+            steps {
+                // Les triples guillemets doubles """ permettent d'injecter les variables d'environnement
+                bat """
+                    curl -v -u ${NEXUS_CREDS_USR}:${NEXUS_CREDS_PSW} --upload-file Release.zip http://localhost:8081/repository/python-release/Release.zip
+                """
             }
         }
     }
 
     // Actions exécutées automatiquement après la fin des étapes
     post {
-        // S'exécute dans tous les cas (succès ou échec)
         always {
             echo 'Pipeline terminé'
         }
-        // S'exécute uniquement si toutes les étapes ont réussi
         success {
             echo 'BUILD SUCCESS'
         }
-        // S'exécute uniquement si une étape ou un test a échoué
         failure {
             echo 'BUILD FAILED'
         }
